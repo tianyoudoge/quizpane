@@ -1,4 +1,5 @@
 #include "practice_page_controller.hpp"
+#include "wrapped_option_button.hpp"
 
 #include "../app_settings.hpp"
 #include "app_dialogs.hpp"
@@ -268,12 +269,12 @@ void PracticePageController::showQuestion(int index) {
         // 不使用原生 RadioButton/CheckBox：macOS 会在指示器位置绘制半透明圆形
         // 选中浮层，而我们这里的选项字母已经是按钮文本的一部分，二者会产生错位。
         // QButtonGroup 继续负责单选互斥，多选则保留独立可切换行为。
-        auto* button = static_cast<QAbstractButton*>(new QPushButton(QStringLiteral("%1. %2")
+        auto* button = static_cast<QAbstractButton*>(new ui::WrappedOptionButton(QStringLiteral("%1. %2")
             .arg(option.value("label").toString(), plainText(option.value("contentHtml").toString()))));
         button->setCheckable(true);
         button->setObjectName(QStringLiteral("answerOption"));
         button->setChecked(session_->answers.value(currentQuestionIndex_).contains(optionIndex));
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+
         if (optionButtonGroup_)
             optionButtonGroup_->addButton(button);
         QObject::connect(button, &QAbstractButton::toggled, practicePage_,
@@ -297,17 +298,12 @@ void PracticePageController::showQuestion(int index) {
                 });
         const QString imageUrl = option.value("imageUrl").toString();
         if (!imageUrl.isEmpty()) {
-            auto* image = new QLabel;
-            image->setObjectName(QStringLiteral("answerOptionImage"));
-            image->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            image->setAttribute(Qt::WA_TransparentForMouseEvents);
             QPixmap pixmap(QUrl(imageUrl).toLocalFile());
             if (!pixmap.isNull()) {
-                image->setPixmap(pixmap.scaledToWidth(220, Qt::SmoothTransformation));
+                auto* image = new ui::ResponsiveOptionImage(pixmap);
+                image->setObjectName(QStringLiteral("answerOptionImage"));
                 image->setToolTip(QStringLiteral("选项 %1 的原卷图片").arg(option.value("label").toString()));
                 optionLayout->addWidget(image);
-            } else {
-                image->deleteLater();
             }
         }
         optionsLayout_->addWidget(optionCard);

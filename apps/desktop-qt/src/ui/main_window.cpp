@@ -78,6 +78,8 @@
 #include <exception>
 
 #include "qrcodegen.hpp"
+#include "window_resize_handle.hpp"
+#include "reading_size_popup.hpp"
 
 namespace quizpane {
 namespace {
@@ -85,25 +87,6 @@ namespace {
 using ui::LineIcon;
 using ui::makeLineIcon;
 
-class VerticalResizeHandle final : public QWidget {
-public:
-    explicit VerticalResizeHandle(QWidget* parent = nullptr) : QWidget(parent) {
-        setCursor(Qt::SizeVerCursor);
-        setFixedHeight(4);
-        setToolTip(QStringLiteral("上下拖动调整答题区高度"));
-    }
-
-protected:
-    void mousePressEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && window() &&
-            window()->windowHandle()) {
-            window()->windowHandle()->startSystemResize(Qt::BottomEdge);
-            event->accept();
-            return;
-        }
-        QWidget::mousePressEvent(event);
-    }
-};
 
 QString plainText(const QString& html) {
     // 选项文本只是 paragraph() 生成的简单 <p>/<span>/<br> 包裹 + toHtmlEscaped()
@@ -401,7 +384,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     // PracticePageController needs this pointer as soon as the first question is
     // shown. The handle is added to the outer layout after the pages below.
-    resizeHandle_ = new VerticalResizeHandle(card_);
+    resizeHandle_ = new ui::WindowResizeHandle(card_);
     resizeHandle_->setObjectName(QStringLiteral("verticalResizeHandle"));
     resizeHandle_->setVisible(false);
 
@@ -626,6 +609,7 @@ void MainWindow::initializeDesktopShell() {
         menu->addAction(QStringLiteral("背景透明度…"), this,
                         &MainWindow::showBackgroundVisibilityDialog);
     };
+    addReadingSizeAction(trayMenu_);
     auto* trayAppearance = trayMenu_->addMenu(QStringLiteral("外观"));
     addAppearanceActions(trayAppearance);
     trayMenu_->addAction(QStringLiteral("返回练习列表"), this,
@@ -692,6 +676,7 @@ void MainWindow::initializeDesktopShell() {
             [this] { applyUiSize(UiSize::Medium); });
     connect(nativeLarge, &QAction::triggered, this,
             [this] { applyUiSize(UiSize::Large); });
+    addReadingSizeAction(windowMenu);
     QMenu* nativeAppearance = windowMenu->addMenu(QStringLiteral("外观"));
     addAppearanceActions(nativeAppearance);
     QMenu* practiceMenu = nativeBar->addMenu(QStringLiteral("练习"));
@@ -1247,11 +1232,47 @@ void MainWindow::showUiSizeMenu() {
     smallAction->setChecked(uiSize_ == UiSize::Small);
     mediumAction->setChecked(uiSize_ == UiSize::Medium);
     largeAction->setChecked(uiSize_ == UiSize::Large);
+    menu.addSeparator();
+    addReadingSizeAction(&menu);
     QAction* selected = menu.exec(
         sizeButton_->mapToGlobal(QPoint(0, sizeButton_->height())));
     if (selected == smallAction) applyUiSize(UiSize::Small);
     else if (selected == mediumAction) applyUiSize(UiSize::Medium);
     else if (selected == largeAction) applyUiSize(UiSize::Large);
+}
+
+void MainWindow::addReadingSizeAction(QMenu* menu) {
+    menu->addAction(QStringLiteral("阅读大小…"), this, [this] {
+        // Let the invoking menu release its mouse grab before opening the popup.
+        QTimer::singleShot(0, this, &MainWindow::showReadingSizePopup);
+    });
+}
+
+void MainWindow::showReadingSizePopup() {
+    if (readingSizePopup_) delete readingSizePopup_.data();
+    const int defaultPixels = (uiSize_ == UiSize::Small ? 11 : uiSize_ == UiSize::Large ? 13 : 12)
+#if defined(Q_OS_WIN)
+        + 2
+#endif
+        ;
+    auto* popup = new ui::ReadingSizePopup(AppSettings::readingFontSize(), defaultPixels,
+        AppSettings::colorTheme() == QStringLiteral("light"), [this](int pixels) {
+            AppSettings::setReadingFontSize(pixels);
+            applyCardStyle();
+        }, this);
+    readingSizePopup_ = popup;
+    popup->setAttribute(Qt::WA_DeleteOnClose);
+    popup->adjustSize();
+    QPoint position = headerBar_->mapToGlobal(QPoint(headerBar_->width() - popup->width(),
+                                                    headerBar_->height() + 8));
+    if (auto* screen = QGuiApplication::screenAt(headerBar_->mapToGlobal(headerBar_->rect().center()))) {
+        const QRect area = screen->availableGeometry();
+        position.setX(qBound(area.left(), position.x(), qMax(area.left(), area.right() - popup->width() + 1)));
+        position.setY(qBound(area.top(), position.y(), qMax(area.top(), area.bottom() - popup->height() + 1)));
+    }
+    popup->move(position);
+    popup->show();
+    popup->findChild<QSlider*>()->setFocus();
 }
 
 void MainWindow::showBackgroundVisibilityDialog() {
@@ -1371,6 +1392,7 @@ void MainWindow::showMainMenu() {
     }
 
     menu.addSeparator();
+    addReadingSizeAction(&menu);
     menu.addAction(QStringLiteral("背景透明度…"), this,
                    &MainWindow::showBackgroundVisibilityDialog);
     menu.addAction(QStringLiteral("老板键设置…"), this,
@@ -2080,6 +2102,17 @@ void MainWindow::applyCardStyle() {
     if (!fontFamily.isEmpty())
         stylesheet += QStringLiteral("\nQWidget { font-family: \"%1\"; }\n").arg(fontFamily);
 #endif
+    const int readingPixels = AppSettings::readingFontSize();
+    if (readingPixels > 0) {
+        stylesheet += QStringLiteral(R"(
+QWidget#card[uiSize] QLabel#questionText,
+QWidget#card[uiSize] QLabel#solutionQuestion,
+QWidget#card[uiSize] QLabel#solutionText,
+QWidget#card[uiSize] QLabel#materialCardBody,
+QWidget#card[uiSize] QLabel#aiExplainContent,
+QWidget#card[uiSize] QPushButton#answerOption { font-size: %1px; }
+)").arg(readingPixels);
+    }
     setStyleSheet(stylesheet + backgroundVisibilityStyle(light, backgroundVisibility_));
 }
 

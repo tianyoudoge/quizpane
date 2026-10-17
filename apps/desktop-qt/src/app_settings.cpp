@@ -5,6 +5,7 @@
 namespace quizpane {
 namespace keys {
 constexpr auto kPinned = "window/pinned";
+constexpr auto kReadingFontSize = "ui/readingFontSize";
 constexpr auto kUiSize = "ui/size";
 constexpr auto kBackgroundVisibility = "ui/backgroundVisibility";
 constexpr auto kColorTheme = "ui/colorTheme";
@@ -31,6 +32,13 @@ QSettings& settings() {
 }
 bool AppSettings::windowPinned() { return settings().value(keys::kPinned, true).toBool(); }
 void AppSettings::setWindowPinned(bool value) { settings().setValue(keys::kPinned, value); }
+int AppSettings::readingFontSize() {
+    const int value = settings().value(keys::kReadingFontSize, 0).toInt();
+    return value == 0 ? 0 : qBound(12, value, 24);
+}
+void AppSettings::setReadingFontSize(int value) {
+    settings().setValue(keys::kReadingFontSize, value == 0 ? 0 : qBound(12, value, 24));
+}
 QString AppSettings::uiSize() { return settings().value(keys::kUiSize, QStringLiteral("medium")).toString(); }
 void AppSettings::setUiSize(const QString& value) { settings().setValue(keys::kUiSize, value); }
 int AppSettings::backgroundVisibility() {

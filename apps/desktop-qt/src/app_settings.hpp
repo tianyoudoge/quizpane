@@ -9,6 +9,9 @@ class AppSettings final {
 public:
     static bool windowPinned();
     static void setWindowPinned(bool value);
+    // 0 follows the platform/window preset; otherwise 12–24 logical pixels.
+    static int readingFontSize();
+    static void setReadingFontSize(int value);
     static QString uiSize();
     static void setUiSize(const QString& value);
     // 0 表示纯文字，100 保留主题的默认卡片背景强度。

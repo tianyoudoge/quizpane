@@ -1,6 +1,10 @@
 #include "../apps/desktop-qt/src/ui/practice_page_controller.hpp"
 #include "quizpane/draft_store.hpp"
 #include "quizpane/provider_loader.hpp"
+#include "../apps/desktop-qt/src/ui/wrapped_option_button.hpp"
+#include "../apps/desktop-qt/src/ui/window_resize_handle.hpp"
+#include "../apps/desktop-qt/src/ui/reading_size_popup.hpp"
+#include "../apps/desktop-qt/src/app_settings.hpp"
 
 #include <QApplication>
 #include <QVariant>
@@ -10,11 +14,28 @@
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+#include <QTemporaryDir>
+#include <QSettings>
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
+#include <QKeyEvent>
+#include <QFontDatabase>
 
 // Exercise both host configurations: a plain page and a page whose course
 // status bar already owns the layout, even while that bar is hidden.
-bool checkPage(bool withCourseBar, bool withResizeHandle = true) {
+bool checkPage(bool withCourseBar, bool withResizeHandle = true, bool multiple = false,
+               bool longOptions = true, bool light = false) {
+    qApp->setProperty("quizpaneLightTheme", light);
     QWidget window;
+    window.setObjectName(QStringLiteral("card"));
+    window.setProperty("uiSize", QStringLiteral("small"));
+    QFile theme(QFileInfo(QString::fromUtf8(__FILE__)).dir().filePath(light
+        ? QStringLiteral("../apps/desktop-qt/resources/desktop-light.qss")
+        : QStringLiteral("../apps/desktop-qt/resources/desktop.qss")));
+    if (!theme.open(QIODevice::ReadOnly)) return false;
+    const QString baseStyle = QString::fromUtf8(theme.readAll());
+    window.setStyleSheet(baseStyle);
     auto* root = new QVBoxLayout(&window);
     auto* header = new QWidget;
     auto* pages = new QStackedWidget;
@@ -45,6 +66,9 @@ bool checkPage(bool withCourseBar, bool withResizeHandle = true) {
                     withResizeHandle ? resizeHandle : nullptr,
                     provider, drafts, session, size, providerId, restoreChecked);
     controller.buildInto();
+    header->setFixedHeight(28);
+    resizeHandle->setFixedHeight(14);
+    controller.controlBar()->setFixedHeight(38);
     if (originalLayout && page->layout() != originalLayout) return false;
     if (!page->isAncestorOf(controller.controlBar()) ||
         page->layout()->indexOf(controller.controlBar()) < 0) return false;
@@ -54,16 +78,79 @@ bool checkPage(bool withCourseBar, bool withResizeHandle = true) {
     if (courseBar && page->layout()->itemAt(0)->widget() != courseBar) return false;
 
     session.questions = QJsonArray{QJsonObject{
-        {"id", "q1"}, {"type", "single_choice"}, {"contentHtml", "Test question"},
+        {"id", "q1"}, {"type", multiple ? "multiple_choice" : "single_choice"}, {"contentHtml", "Test question"},
         {"options", QJsonArray{QJsonObject{
-            {"label", "A"}, {"contentHtml", "Test answer"}}}}}};
+            {"label", "A"}, {"contentHtml", QStringLiteral("长选项不应撑宽窗口。") .repeated(15) +
+                QString(140, QLatin1Char('W')) + QStringLiteral("\nA literal &amp; B <br>next line")}}}}}};
+    if (!longOptions) {
+        QJsonObject shortQuestion = session.questions.first().toObject();
+        QJsonArray shortOptions;
+        for (const QString& label : {QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C"), QStringLiteral("D")})
+            shortOptions.append(QJsonObject{{"label", label}, {"contentHtml", "short answer"}});
+        shortQuestion.insert(QStringLiteral("options"), shortOptions);
+        session.questions = QJsonArray{shortQuestion};
+    }
     controller.resetForNewQuestions();
     window.resize(400, 500);
     window.show();
     QApplication::processEvents();
+    if (!longOptions && !qEnvironmentVariable("QUIZPANE_UI_TEST_SCREENSHOT").isEmpty())
+        window.grab().save(qEnvironmentVariable("QUIZPANE_UI_TEST_SCREENSHOT") + QStringLiteral("-short.png"));
     auto* option = page->findChild<QPushButton*>(QStringLiteral("answerOption"));
     if (!question->isVisible() || !option || !option->isVisible() ||
         !controller.controlBar()->isVisible() || scroll->height() <= 0) return false;
+    if (!option->hasHeightForWidth()) return false;
+    // Narrow layouts and larger fonts must add rows instead of clipping text or
+    // widening the scroll content, including tokens without word boundaries.
+    for (int pixels : {12, 14, 16, 18, 20, 22, 24}) {
+        window.setStyleSheet(baseStyle +
+            QStringLiteral("QWidget#card[uiSize] QPushButton#answerOption { font-size: %1px; }").arg(pixels));
+        for (int width : {320, 380, 460, 560}) {
+            window.resize(width, 600);
+            QApplication::processEvents();
+            if (window.width() != width || scroll->widget()->width() > scroll->viewport()->width() ||
+                option->height() < option->heightForWidth(option->width()) ||
+                (longOptions && option->heightForWidth(240) <= option->heightForWidth(480))) return false;
+        }
+    }
+    const QString screenshot = qEnvironmentVariable("QUIZPANE_UI_TEST_SCREENSHOT");
+    if (!screenshot.isEmpty() && !withCourseBar) {
+        window.resize(320, 600);
+        QApplication::processEvents();
+        window.grab().save(screenshot + QStringLiteral("-practice-%1-%2.png")
+            .arg(light ? QStringLiteral("light") : QStringLiteral("dark"),
+                 longOptions ? QStringLiteral("long") : QStringLiteral("short")));
+    }
+    const QSize userSize = window.size();
+    controller.showQuestion(0);
+    QApplication::processEvents();
+    if (window.size() != userSize) return false;
+    option = page->findChild<QPushButton*>(QStringLiteral("answerOption"));
+    option->click();
+    if (!session.answers.at(0).contains(0)) return false;
+    window.setStyleSheet(baseStyle + QStringLiteral(
+        "QWidget#card[uiSize] QPushButton#answerOption { font-size: 16px; }"));
+    QApplication::processEvents();
+    if (!session.answers.at(0).contains(0) || !option->isChecked() || window.size() != userSize) return false;
+    if (!screenshot.isEmpty() && !withCourseBar && !longOptions)
+        window.grab().save(screenshot + QStringLiteral("-practice-%1-selected.png")
+            .arg(light ? QStringLiteral("light") : QStringLiteral("dark")));
+    if (!longOptions) {
+        const auto buttons = page->findChildren<QPushButton*>(QStringLiteral("answerOption"));
+        if (buttons.size() != 4) return false;
+        buttons.at(1)->click();
+        if (multiple) {
+            if (session.answers.at(0) != QSet<int>({0, 1}) || !buttons.at(0)->isChecked()) return false;
+            buttons.at(1)->click();
+        } else {
+            if (session.answers.at(0) != QSet<int>({1}) || buttons.at(0)->isChecked()) return false;
+            buttons.at(0)->click();
+        }
+    }
+    if (multiple) {
+        option->click();
+        if (!session.answers.at(0).isEmpty()) return false;
+    }
     if (courseBar) {
         courseBar->show();
         QApplication::processEvents();
@@ -73,9 +160,143 @@ bool checkPage(bool withCourseBar, bool withResizeHandle = true) {
     return true;
 }
 
+bool checkResizeFallback() {
+    QWidget window;
+    window.setMinimumSize(320, 240);
+    window.resize(400, 400);
+    quizpane::ui::WindowResizeHandle handle(&window, false);
+    handle.resize(380, 14);
+    window.show();
+    QApplication::processEvents();
+    auto drag = [&handle](QPoint local, QPoint delta) {
+        const QPoint global = handle.mapToGlobal(local);
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(local), QPointF(global),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&handle, &press);
+        QMouseEvent move(QEvent::MouseMove, QPointF(local + delta), QPointF(global + delta),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&handle, &move);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(local + delta), QPointF(global + delta),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&handle, &release);
+    };
+    const QPoint origin = window.pos();
+    drag(QPoint(100, 7), QPoint(80, 60));
+    if (window.size() != QSize(400, 460) || window.pos() != origin) return false;
+    drag(QPoint(378, 7), QPoint(80, 60));
+    if (window.size() != QSize(480, 520)) return false;
+    drag(QPoint(378, 7), QPoint(-1000, -1000));
+    return window.size() == QSize(320, 240);
+}
+
+bool checkReadingSizePopup() {
+    for (bool light : {false, true}) {
+        QWidget host;
+        host.resize(380, 560);
+        QLabel reading(QStringLiteral("Actual question"), &host);
+        host.show();
+        int changes = 0;
+        quizpane::ui::ReadingSizePopup popup(22, 12, light, [&](int pixels) {
+            ++changes;
+            quizpane::AppSettings::setReadingFontSize(pixels);
+            reading.setStyleSheet(QStringLiteral("font-size: %1px;").arg(pixels == 0 ? 12 : pixels));
+        }, &host);
+        popup.show();
+        QApplication::processEvents();
+        const QSize hostSize = host.size();
+        const QSize popupSize = popup.size();
+        auto* slider = popup.findChild<QSlider*>(QStringLiteral("readingSizeSlider"));
+        auto* preview = popup.findChild<QLabel*>(QStringLiteral("readingSizePreview"));
+        auto* description = popup.findChild<QLabel*>(QStringLiteral("readingSizeDescription"));
+        auto* smaller = popup.findChild<QPushButton*>(QStringLiteral("readingSizeSmaller"));
+        auto* larger = popup.findChild<QPushButton*>(QStringLiteral("readingSizeLarger"));
+        if (!slider || !preview || !description || !smaller || !larger ||
+            slider->value() != 5 || preview->font().pixelSize() != 22 || changes != 0) return false;
+        larger->click();
+        QApplication::processEvents();
+        if (!popup.isVisible() || larger->isEnabled() || reading.font().pixelSize() != 24 ||
+            preview->font().pixelSize() != 24 || quizpane::AppSettings::readingFontSize() != 24 ||
+            popup.size() != popupSize || host.size() != hostSize) return false;
+        const QString screenshot = qEnvironmentVariable("QUIZPANE_UI_TEST_SCREENSHOT");
+        if (!screenshot.isEmpty())
+            popup.grab().save(screenshot + (light ? QStringLiteral("-reading-light.png")
+                                                  : QStringLiteral("-reading-dark.png")));
+        smaller->click();
+        if (quizpane::AppSettings::readingFontSize() != 22) return false;
+        slider->setValue(0);
+        if (smaller->isEnabled() || reading.font().pixelSize() != 12) return false;
+        popup.findChild<QPushButton*>(QStringLiteral("resetReadingSize"))->click();
+        QApplication::processEvents();
+        if (quizpane::AppSettings::readingFontSize() != 0 || description->text() != QStringLiteral("默认") ||
+            preview->font().pixelSize() != 12 || reading.font().pixelSize() != 12 ||
+            host.size() != hostSize || !popup.isVisible()) return false;
+        popup.findChild<QPushButton*>(QStringLiteral("readingSizeDone"))->click();
+        if (popup.isVisible()) return false;
+        popup.show();
+        QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+        QApplication::sendEvent(slider, &right);
+        if (quizpane::AppSettings::readingFontSize() != 14 || !popup.isVisible()) return false;
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&popup, &escape);
+        if (popup.isVisible()) return false;
+    }
+    return true;
+}
+
+bool checkSelectedOptionColor() {
+    quizpane::ui::WrappedOptionButton button(QStringLiteral("A. selected & readable"));
+    button.setStyleSheet(QStringLiteral(
+        "QPushButton { color: #304050; background: transparent; border: none; padding: 0; text-align: left; }"
+        "QPushButton:checked { color: #ff00ff; }"));
+    button.resize(260, button.heightForWidth(260));
+    button.show();
+    QApplication::processEvents();
+    const auto magentaPixels = [&button] {
+        const QImage image = button.grab().toImage();
+        int count = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor pixel = image.pixelColor(x, y);
+                if (pixel.red() > 220 && pixel.blue() > 220 && pixel.green() < 60) ++count;
+            }
+        return count;
+    };
+    if (magentaPixels() != 0) return false;
+    button.setChecked(true);
+    QApplication::processEvents();
+    return magentaPixels() > 10;
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+#ifdef Q_OS_WIN
+    // Windows offscreen uses FreeType and does not discover native fonts.
+    // Pixel assertions need a real font, just like solution_page_controller_test.
+    const int fontId = QFontDatabase::addApplicationFont(
+        QDir(qEnvironmentVariable("WINDIR", QStringLiteral("C:/Windows")))
+            .filePath(QStringLiteral("Fonts/arial.ttf")));
+    const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+    if (fontId < 0 || families.isEmpty()) return 17;
+    app.setFont(QFont(families.first()));
+#endif
+    QTemporaryDir settingsDirectory;
+    app.setOrganizationName(QStringLiteral("QuizPaneUiTests"));
+    app.setApplicationName(QStringLiteral("PracticeLayout"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
+    QSettings().setValue(QStringLiteral("practice/autoAdvanceMs"), 0);
+    quizpane::AppSettings::setReadingFontSize(18);
+    if (quizpane::AppSettings::readingFontSize() != 18) return 5;
+    QSettings().sync();
+    if (QSettings().value(QStringLiteral("ui/readingFontSize")).toInt() != 18) return 6;
+    quizpane::AppSettings::setReadingFontSize(100);
+    if (quizpane::AppSettings::readingFontSize() != 24) return 7;
+    quizpane::AppSettings::setReadingFontSize(0);
+    if (quizpane::AppSettings::readingFontSize() != 0) return 8;
+    if (!checkResizeFallback()) return 9;
+    if (!checkReadingSizePopup()) return 13;
+    if (!checkSelectedOptionColor()) return 16;
     // The same icon must repaint with the new theme, including disabled state.
     const QIcon icon = quizpane::ui::makeLineIcon(quizpane::ui::LineIcon::Menu);
     app.setProperty("quizpaneLightTheme", false);
@@ -92,5 +313,17 @@ int main(int argc, char** argv) {
     if (!checkPage(false)) return 1;
     if (!checkPage(true)) return 2;
     if (!checkPage(true, false)) return 3;
+    if (!checkPage(false, true, true)) return 10;
+    if (!checkPage(false, true, false, false)) return 12;
+    if (!checkPage(false, true, false, true, true)) return 14;
+    if (!checkPage(false, true, true, false, true)) return 15;
+    QPixmap original(800, 400);
+    original.fill(Qt::green);
+    quizpane::ui::ResponsiveOptionImage image(original);
+    image.resize(100, 50);
+    image.show();
+    QApplication::processEvents();
+    if (image.minimumSizeHint().width() != 0 || image.heightForWidth(100) != 50 ||
+        image.heightForWidth(500) != 110) return 11;
     return 0;
 }

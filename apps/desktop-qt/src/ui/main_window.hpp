@@ -3,6 +3,7 @@
 #include <QMainWindow>
 #include <QElapsedTimer>
 #include <QKeySequence>
+#include <QPointer>
 
 #include "../app_services.hpp"
 #include "attempt_session.hpp"
@@ -85,6 +86,8 @@ private:
     void handleSolutionsResponse(const QJsonObject& result);
     void setPinned(bool pinned);
     void showUiSizeMenu();
+    void addReadingSizeAction(QMenu* menu);
+    void showReadingSizePopup();
     void applyUiSize(UiSize size);
     void showBackgroundVisibilityDialog();
     void applyBackgroundVisibility(int value);
@@ -176,6 +179,7 @@ private:
     QPushButton* createBankButton_ = nullptr;
     QTimer* loginPollTimer_ = nullptr;
     QWidget* resizeHandle_ = nullptr;
+    QPointer<QWidget> readingSizePopup_;
 
     // ---- 三个页面控制器：各自持有对应页面的控件与状态 ----
     AttemptSession session_;
