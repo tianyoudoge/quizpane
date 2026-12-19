@@ -2,6 +2,9 @@
 #include "quizpane/provider_loader.hpp"
 
 #include <QApplication>
+#include <QDialog>
+#include <QTableWidget>
+#include <QTimer>
 #include <QDir>
 #include <QFontDatabase>
 #include <cstdio>
@@ -122,6 +125,29 @@ int main(int argc, char** argv) {
     controller.showSolution(0);
     if (aiPanel->isHidden() ||
         aiContent->text() != renderedAi) return 20;
+    session.timing.reset(session.solutions, "Test", {1600, 5400});
+    controller.showSolution(1);
+    bool checkedTimes = false;
+    for (auto* button : page->findChildren<QPushButton*>()) {
+        if (button->text() != QStringLiteral("用时明细")) continue;
+        QTimer::singleShot(0, [&checkedTimes] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            bool summary = false, questions = false;
+            for (auto* table : dialog->findChildren<QTableWidget*>()) {
+                if (table->columnCount() == 4)
+                    summary = table->rowCount() == 1 && table->item(0, 2)->text() == "00:07" &&
+                              table->item(0, 3)->text() == "00:03";
+                else if (table->columnCount() == 3)
+                    questions = table->rowCount() == 2 && table->item(1, 2)->text() == "00:05";
+            }
+            checkedTimes = summary && questions;
+            dialog->accept();
+        });
+        button->click();
+        break;
+    }
+    if (!checkedTimes) return 24;
     // Switching to a white background must render dark text, including rich-text
     // question/options and the original explanation (not only the AI panel).
     single.insert("contentHtml", "<p>Question contrast</p>");

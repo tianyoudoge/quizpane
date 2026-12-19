@@ -52,12 +52,9 @@
   运行时以 C++ 为准，但 schema 文件是对外契约，第三方工具按 schema 校验会误报。
 - **建议**：把 4 个附加字段补进 schema 的 `$defs.asset`（`additionalProperties` 或显式列出）。
 
-### A3. 多选作答链路 — 已解决（2026-08-30 核验）
-- **现状**：`bank_validator.cpp:23` 接受 `multiple_choice`，规则引擎可产出多选；
-  主程序已实现非互斥选项、多选草稿与 RPC 提交、集合判分、正确答案及结果展示
-  （`apps/desktop-qt/src/ui/main_window.cpp:1246-1269,1310-1327,1395-1404,1503-1520`）。
-- **剩余工作**：旧方案文档 `docs/题库生成器UI与集成方案.md:92`
-  仍把该链路写为“待实现”，需单独更新历史文档；可再补主程序多选交互专项回归测试。
+### A3. 多选作答与计时草稿恢复 — 已修复
+- 旧版答题页在写草稿时只保留多选集合中的一个值，先前“已解决”的记录不准确。现由 `PracticePageController::saveDraft` 保存完整选择、单题用时和模块，恢复时兼容旧草稿，已丢失的旧选项无法推回。
+- 本地恢复时按 ID 重建判分题集，避免仅恢复界面后交卷得不到原题解析。测试见 `practice_page_controller_test` 与 `declarative_provider_flow_test`，计时边界见 [总览](01-总览.md#桌面端单题和模块计时)。
 
 ### A4. 重号题需要新版客户端 — P2
 - **现象**：同号题 id/label 方案（`rule_based_generator.cpp:2724-2728`）依赖新版

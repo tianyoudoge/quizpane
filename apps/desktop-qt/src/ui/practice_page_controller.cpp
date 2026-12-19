@@ -14,6 +14,13 @@
 
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QEvent>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QSpinBox>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -153,7 +160,37 @@ void PracticePageController::buildInto() {
             practicePage_, [this] { toggleQuestionNavigator(); });
     QObject::connect(submitButton_, &QPushButton::clicked, practicePage_, [this] { submitAttempt(); });
     practiceLayout->addWidget(practiceTitleLabel_);
-    practiceLayout->addWidget(practiceProgressLabel_);
+    progressBar_ = new QWidget;
+    auto* progress = new QHBoxLayout(progressBar_);
+    progress->setContentsMargins(0, 0, 0, 0);
+    auto* info = new QVBoxLayout;
+    info->setSpacing(2);
+    info->addWidget(practiceProgressLabel_);
+    timingLabel_ = new QLabel;
+    timingLabel_->setObjectName(QStringLiteral("detail"));
+    timingLabel_->setAccessibleName(QStringLiteral("答题用时"));
+    timingLabel_->setTextFormat(Qt::PlainText);
+    timingLabel_->setWordWrap(true);
+    timingLabel_->hide();
+    info->addWidget(timingLabel_);
+    progress->addLayout(info, 1);
+    moduleButton_ = new QPushButton(QStringLiteral("划分模块"));
+    moduleButton_->setObjectName(QStringLiteral("smallButton"));
+    moduleButton_->setToolTip(QStringLiteral("按本次题号范围设置计时模块"));
+    moduleButton_->hide();
+    progress->addWidget(moduleButton_);
+    practiceLayout->addWidget(progressBar_);
+    QObject::connect(moduleButton_, &QPushButton::clicked, this, &PracticePageController::editModules);
+    displayTimer_.setInterval(500);
+    QObject::connect(&displayTimer_, &QTimer::timeout, this, [this] {
+        updateTiming();
+        refreshTimeLabel();
+    });
+    autoAdvance_.setSingleShot(true);
+    QObject::connect(&autoAdvance_, &QTimer::timeout, this, [this] {
+        if (currentQuestionIndex_ + 1 < session_->questions.size()) showQuestion(currentQuestionIndex_ + 1);
+        else submitAttempt();
+    });
     practiceLayout->addWidget(questionScroll_);
     practiceLayout->addWidget(practiceControlBar_);
 
@@ -187,6 +224,12 @@ void PracticePageController::buildInto() {
             practicePage_, [this] { hideSubmitConfirmation(); });
     QObject::connect(confirmSubmitButton, &QPushButton::clicked,
             practicePage_, [this] { confirmSubmitAttempt(); });
+    practicePage_->installEventFilter(this);
+    // At build time the page may not yet be parented to the stacked widget.
+    card_->window()->installEventFilter(this);
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        if (answering_) saveDraft();
+    });
 }
 
 QWidget* PracticePageController::controlBar() const { return practiceControlBar_; }
@@ -203,6 +246,7 @@ bool PracticePageController::isCurrentPage() const {
 
 void PracticePageController::startAttempt(const QString& categoryId, const QString& title,
                                           int count, bool includePreviouslyAnswered) {
+    finishAttempt();
     session_->attemptTitle = title;
     practiceProgressLabel_->setText(QStringLiteral("正在创建练习 · %1 题").arg(count));
     questionLabel_->setText(QStringLiteral("请稍候…"));
@@ -239,8 +283,9 @@ void PracticePageController::updateMaterialsCache(const QJsonArray& materials) {
 }
 
 void PracticePageController::showQuestion(int index) {
-    if (session_->questions.isEmpty()) return;
-    hideSubmitConfirmation();
+    if (!answering_ || session_->questions.isEmpty()) return;
+    pauseTiming();
+    submitConfirmationBubble_->hide();
     currentQuestionIndex_ = qBound(0, index, static_cast<int>(session_->questions.size()) - 1);
     const QJsonObject question = session_->questions.at(currentQuestionIndex_).toObject();
     practiceProgressLabel_->setText(QStringLiteral("第 %1 / %2 题 · 已作答 %3 题")
@@ -314,11 +359,17 @@ void PracticePageController::showQuestion(int index) {
     if (lockedPracticeViewportHeight_ == 0)
         QTimer::singleShot(0, practicePage_, [this] { lockCompactPracticeHeight(); });
     refreshQuestionNavigator();
+    timingLabel_->show();
+    moduleButton_->show();
+    refreshTimeLabel();
     saveDraft();
+    resumeTiming();
 }
 
 void PracticePageController::chooseAnswer(int choice, bool checked) {
-    if (currentQuestionIndex_ < 0 || currentQuestionIndex_ >= session_->answers.size()) return;
+    if (!answering_ || currentQuestionIndex_ < 0 || currentQuestionIndex_ >= session_->answers.size()) return;
+    hideSubmitConfirmation();
+    updateTiming();
     const bool multiple = session_->questions.at(currentQuestionIndex_).toObject().value("type").toString() ==
         QStringLiteral("multiple_choice");
     if (multiple) {
@@ -337,7 +388,7 @@ void PracticePageController::chooseAnswer(int choice, bool checked) {
     const QJsonArray payload{QJsonObject{
         {"questionIndex", currentQuestionIndex_},
         {"questionId", question.value("id").toString()},
-        {"time", 0}, {"flag", 0},
+        {"time", session_->timing.questionMs.value(currentQuestionIndex_) / 1000}, {"flag", 0},
         {"answer", QJsonObject{{"type", multiple ? 202 : 201}, {"choice", savedChoice}}}}};
     QString error;
     // request 只发起异步 RPC，不阻塞 UI；结果统一进入 handleProviderResponse()。
@@ -350,22 +401,8 @@ void PracticePageController::chooseAnswer(int choice, bool checked) {
     // 留出选中反馈再自动进入下一题。原值 120ms 几乎是"一眨眼"，在职备考用户
     // 常想先点一个答案、再核对是否改主意，根本来不及回退；默认放宽到 700ms
     // 并允许在设置里调整（practice/autoAdvanceMs），设为 0 即关闭自动跳题。
-    // 若用户已手动切题，index 校验会阻止旧定时器把新页面再次向前推进。
     const int advanceMs = AppSettings::autoAdvanceMs();
-    const int answeredIndex = currentQuestionIndex_;
-    if (multiple || advanceMs <= 0) return;
-    if (answeredIndex + 1 < session_->questions.size()) {
-        QTimer::singleShot(advanceMs, practicePage_, [this, answeredIndex] {
-            if (currentQuestionIndex_ == answeredIndex)
-                showQuestion(answeredIndex + 1);
-        });
-    } else {
-        // 最后一题没有"下一题"可跳，短暂停留显示选中反馈后直接询问是否交卷。
-        QTimer::singleShot(advanceMs, practicePage_, [this, answeredIndex] {
-            if (currentQuestionIndex_ == answeredIndex)
-                submitAttempt();
-        });
-    }
+    if (!multiple && advanceMs > 0) autoAdvance_.start(advanceMs);
 }
 
 void PracticePageController::refreshQuestionNavigator() {
@@ -402,7 +439,8 @@ void PracticePageController::toggleQuestionNavigator() {
     questionNavigator_->raise();
 }
 
-QJsonArray PracticePageController::answerPayload() const {
+QJsonArray PracticePageController::answerPayload() {
+    updateTiming();
     QJsonArray payload;
     for (qsizetype index = 0; index < session_->questions.size(); ++index) {
         const QSet<int> selected = session_->answers.value(index);
@@ -418,13 +456,16 @@ QJsonArray PracticePageController::answerPayload() const {
         payload.append(QJsonObject{
             {"questionIndex", index},
             {"questionId", session_->questions.at(index).toObject().value("id").toString()},
-            {"time", 0}, {"flag", 0},
+            {"time", session_->timing.questionMs.value(index) / 1000}, {"flag", 0},
             {"answer", QJsonObject{{"type", multiple ? 202 : 201}, {"choice", choice}}}});
     }
     return payload;
 }
 
 void PracticePageController::submitAttempt() {
+    if (!answering_) return;
+    pauseTiming();
+    refreshTimeLabel();
     const int answered = countAnswered(session_->answers);
     const int unanswered = session_->answers.size() - answered;
     submitConfirmationLabel_->setText(unanswered > 0
@@ -438,6 +479,7 @@ void PracticePageController::submitAttempt() {
 
 void PracticePageController::hideSubmitConfirmation() {
     if (submitConfirmationBubble_) submitConfirmationBubble_->hide();
+    resumeTiming();
 }
 
 void PracticePageController::positionSubmitConfirmation() {
@@ -451,7 +493,9 @@ void PracticePageController::positionSubmitConfirmation() {
 }
 
 void PracticePageController::confirmSubmitAttempt() {
-    hideSubmitConfirmation();
+    if (!answering_) return;
+    saveDraft();
+    finishAttempt();
     submitButton_->setEnabled(false);
     practiceProgressLabel_->setText(QStringLiteral("正在保存答案…"));
     QString error;
@@ -460,7 +504,7 @@ void PracticePageController::confirmSubmitAttempt() {
                             QJsonObject{{"attemptId", session_->attemptId},
                                         {"answers", answerPayload()}}).build(),
             &error)) {
-        submitButton_->setEnabled(true);
+        resumeAfterSubmitError();
         QMessageBox::warning(practicePage_, QStringLiteral("保存失败"), error);
     }
 }
@@ -471,13 +515,13 @@ void PracticePageController::sendSubmit() {
     if (!provider_->request(
             makePendingCall(ProviderRoute::Submit,
                             QJsonObject{{"attemptId", session_->attemptId}}).build(), &error)) {
-        submitButton_->setEnabled(true);
+        resumeAfterSubmitError();
         QMessageBox::warning(practicePage_, QStringLiteral("交卷失败"), error);
     }
 }
 
 void PracticePageController::saveDraft() {
-    if (providerId_->isEmpty() || session_->attemptId.isEmpty() || session_->questions.isEmpty()) return;
+    if (!answering_ || providerId_->isEmpty() || session_->attemptId.isEmpty() || session_->questions.isEmpty()) return;
     // UI 当前状态先组装为 DTO，再交给 Core 持久化；控制器不关心文件路径和
     // 原子写入细节，这与 Controller -> Service 的分层方式一致。
     DraftSnapshot snapshot;
@@ -487,8 +531,11 @@ void PracticePageController::saveDraft() {
     snapshot.questions = session_->questions;
     for (auto it = session_->materialsById.constBegin(); it != session_->materialsById.constEnd(); ++it)
         snapshot.materials.append(it.value());
-    // DraftSnapshot::answers 是旧的单选专用格式；多选题降级取集合首元素，
-    // 与拆分前"answers_ 是单选源、multiAnswers_ 是多选源"时的草稿行为一致。
+    updateTiming();
+    snapshot.questionMs = session_->timing.questionMs;
+    snapshot.modules = session_->timing.modules;
+    snapshot.selections = session_->answers;
+    // Keep the v2 single-choice projection readable by older clients.
     snapshot.answers.reserve(session_->answers.size());
     for (const QSet<int>& choices : session_->answers)
         snapshot.answers.append(choices.isEmpty() ? -1 : *choices.constBegin());
@@ -513,6 +560,10 @@ bool PracticePageController::maybeRestoreDraft() {
             continue;
         }
         const DraftSnapshot snapshot = drafts.at(decision.index);
+        if (!provider_->restoreLocalAttempt(snapshot.questions, session_->attemptHasAnswerKey, &error)) {
+            QMessageBox::warning(practicePage_, QStringLiteral("无法恢复练习"), error);
+            return false;
+        }
         session_->attemptId = snapshot.attemptId;
         session_->attemptTitle = snapshot.title;
         session_->questions = snapshot.questions;
@@ -521,8 +572,11 @@ bool PracticePageController::maybeRestoreDraft() {
         session_->answers.reserve(static_cast<int>(session_->questions.size()));
         for (int index = 0; index < session_->questions.size(); ++index) {
             const int restored = index < snapshot.answers.size() ? snapshot.answers.at(index) : -1;
-            session_->answers.append(restored >= 0 ? QSet<int>{restored} : QSet<int>{});
+            session_->answers.append(snapshot.selections.value(index,
+                restored >= 0 ? QSet<int>{restored} : QSet<int>{}));
         }
+        session_->timing.reset(session_->questions, snapshot.title, snapshot.questionMs, snapshot.modules);
+        answering_ = true;
         lockedPracticeViewportHeight_ = 0;
         submitButton_->setEnabled(true);
         pages_->setCurrentWidget(practicePage_);
@@ -556,7 +610,7 @@ void PracticePageController::lockCompactPracticeHeight() {
     const int fixedHeight = margins.top() + margins.bottom() +
         headerBar_->height() + (resizeHandle_ ? resizeHandle_->height() : 0) + root->spacing() * 2 +
         pageMargins.top() + pageMargins.bottom() +
-        practiceProgressLabel_->sizeHint().height() +
+        progressBar_->sizeHint().height() +
         practiceControlBar_->height() + practice->spacing() * 2;
     const int totalHeight = fixedHeight + lockedPracticeViewportHeight_;
     const QPoint oldTopRight = practicePage_->window()->frameGeometry().topRight();
@@ -577,7 +631,7 @@ void PracticePageController::handleResize() {
     const int fixedHeight = rootMargins.top() + rootMargins.bottom() +
         headerBar_->height() + (resizeHandle_ ? resizeHandle_->height() : 0) + root->spacing() * 2 +
         pageMargins.top() + pageMargins.bottom() +
-        practiceProgressLabel_->sizeHint().height() +
+        progressBar_->sizeHint().height() +
         practiceControlBar_->height() + practice->spacing() * 2;
     const int viewportHeight = qMax(layout_metrics::kMinimumPracticeViewportHeight,
                                     practicePage_->window()->height() - fixedHeight);
@@ -585,16 +639,127 @@ void PracticePageController::handleResize() {
 }
 
 void PracticePageController::resetForNewQuestions() {
+    pauseTiming();
+    session_->timing.reset(session_->questions, session_->attemptTitle);
+    answering_ = true;
     session_->answers.clear();
     session_->answers.resize(static_cast<int>(session_->questions.size()));
     submitButton_->setEnabled(true);
     showQuestion(0);
     pages_->setCurrentWidget(practicePage_);
-    saveDraft();
 }
 
-void PracticePageController::setSubmitEnabled(bool enabled) {
-    if (submitButton_) submitButton_->setEnabled(enabled);
+bool PracticePageController::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == practicePage_ && event->type() == QEvent::Hide) {
+        pauseTiming();
+        if (answering_) saveDraft();
+    } else if (watched == practicePage_ && event->type() == QEvent::Show) {
+        resumeTiming();
+    } else if (event->type() == QEvent::WindowStateChange && watched == practicePage_->window()) {
+        if (practicePage_->window()->isMinimized()) pauseTiming();
+        else resumeTiming();
+    }
+    return false;
+}
+
+void PracticePageController::updateTiming() {
+    if (!clock_.isValid()) return;
+    const qint64 now = clock_.elapsed();
+    session_->timing.add(currentQuestionIndex_, now - lastTickMs_);
+    lastTickMs_ = now;
+}
+
+void PracticePageController::pauseTiming() {
+    updateTiming();
+    clock_.invalidate();
+    displayTimer_.stop();
+    autoAdvance_.stop();
+}
+
+void PracticePageController::resumeTiming() {
+    if (!answering_ || editingModules_ || clock_.isValid() || !practicePage_->isVisible() ||
+        practicePage_->window()->isMinimized() || !submitConfirmationBubble_->isHidden()) return;
+    lastTickMs_ = 0;
+    clock_.start();
+    displayTimer_.start();
+}
+
+void PracticePageController::refreshTimeLabel() {
+    const auto& timing = session_->timing;
+    if (currentQuestionIndex_ >= timing.modules.size()) return;
+    const QString module = timing.modules.at(currentQuestionIndex_);
+    const QString questionTime = AttemptTiming::format(timing.questionMs.at(currentQuestionIndex_));
+    const QString moduleTime = AttemptTiming::format(timing.moduleMs.value(module));
+    const auto metrics = timingLabel_->fontMetrics();
+    const QString shortName = metrics.elidedText(module, Qt::ElideRight,
+        metrics.horizontalAdvance(QStringLiteral("资料分析题")));
+    const QString text = QStringLiteral("本题 %1    %2 %3").arg(questionTime, shortName, moduleTime);
+    if (timingLabel_->text() != text) timingLabel_->setText(text);
+    timingLabel_->setToolTip(QStringLiteral("当前模块 %1 · %2\n本次练习共 %3")
+        .arg(module, moduleTime, AttemptTiming::format(timing.totalMs)));
+}
+
+void PracticePageController::editModules() {
+    if (!answering_) return;
+    editingModules_ = true;
+    pauseTiming();
+    hideSubmitConfirmation();
+    const QString attempt = session_->attemptId;
+    auto& timing = session_->timing;
+    QDialog dialog(practicePage_);
+    dialog.setWindowTitle(QStringLiteral("划分计时模块"));
+    dialog.setStyleSheet(QStringLiteral("QDialog QLabel { color: palette(window-text); }"));
+    auto* form = new QFormLayout(&dialog);
+    auto* name = new QComboBox;
+    name->setEditable(true);
+    QStringList names = timing.modules;
+    names.removeDuplicates();
+    name->addItems(names);
+    name->setCurrentText(timing.modules.at(currentQuestionIndex_));
+    name->lineEdit()->setMaxLength(120);
+    name->lineEdit()->selectAll();
+    form->addRow(QStringLiteral("模块名称"), name);
+    auto* first = new QSpinBox;
+    auto* last = new QSpinBox;
+    for (auto* field : {first, last}) {
+        field->setRange(1, static_cast<int>(timing.modules.size()));
+        field->setValue(currentQuestionIndex_ + 1);
+    }
+    QObject::connect(first, qOverload<int>(&QSpinBox::valueChanged), last, [last](int n) { if (last->value() < n) last->setValue(n); });
+    QObject::connect(last, qOverload<int>(&QSpinBox::valueChanged), first, [first](int n) { if (first->value() > n) first->setValue(n); });
+    form->addRow(QStringLiteral("从第几题"), first);
+    form->addRow(QStringLiteral("到第几题"), last);
+    form->addRow(new QLabel(QStringLiteral("按本次练习的顺序划分，已用时间随题归入新模块。")));
+    auto* actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    auto* ok = actions->button(QDialogButtonBox::Ok);
+    ok->setText(QStringLiteral("应用"));
+    actions->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    QObject::connect(name, &QComboBox::editTextChanged, ok,
+        [ok](const QString& text) { ok->setEnabled(!text.trimmed().isEmpty()); });
+    QObject::connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(actions);
+    if (dialog.exec() == QDialog::Accepted && answering_ && session_->attemptId == attempt) {
+        timing.assignModule(first->value() - 1, last->value() - 1, name->currentText());
+        saveDraft();
+    }
+    editingModules_ = false;
+    refreshTimeLabel();
+    resumeTiming();
+}
+
+void PracticePageController::finishAttempt() {
+    pauseTiming();
+    answering_ = false;
+    submitConfirmationBubble_->hide();
+    moduleButton_->hide();
+    timingLabel_->hide();
+}
+
+void PracticePageController::resumeAfterSubmitError() {
+    answering_ = true;
+    submitButton_->setEnabled(true);
+    showQuestion(currentQuestionIndex_);
 }
 
 }  // namespace quizpane

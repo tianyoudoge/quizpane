@@ -16,6 +16,7 @@ public:
     [[nodiscard]] QJsonObject request(const QJsonObject& request);
     [[nodiscard]] bool isLoaded() const { return !providerId_.isEmpty(); }
     void unload();
+    bool restoreLocalAttempt(const QJsonArray& questions, bool& hasAnswerKey, QString* error = nullptr);
 
 private:
     QJsonObject error(const QJsonValue& id, const QString& message) const;

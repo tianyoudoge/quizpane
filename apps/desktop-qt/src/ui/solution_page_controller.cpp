@@ -21,6 +21,9 @@
 #include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHeaderView>
+#include <QTableWidget>
+#include <QTabWidget>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
@@ -236,7 +239,16 @@ void SolutionPageController::buildInto() {
             aiExplainPanel_->setVisible(true);
         });
     solutionLayout->addWidget(resultSummaryLabel_);
-    solutionLayout->addWidget(solutionProgressLabel_);
+    auto* progress = new QHBoxLayout;
+    solutionProgressLabel_->setWordWrap(true);
+    progress->addWidget(solutionProgressLabel_, 1);
+    timingDetailsButton_ = new QPushButton(QStringLiteral("用时明细"));
+    timingDetailsButton_->setObjectName(QStringLiteral("smallButton"));
+    timingDetailsButton_->hide();
+    QObject::connect(timingDetailsButton_, &QPushButton::clicked, solutionPage_,
+                     [this] { showTimingDetails(); });
+    progress->addWidget(timingDetailsButton_);
+    solutionLayout->addLayout(progress);
     solutionLayout->addWidget(solutionScroll, 1);
     solutionLayout->addWidget(solutionControlBar_);
 }
@@ -261,6 +273,8 @@ void SolutionPageController::resetAiExplanations() {
 }
 
 void SolutionPageController::requestResults() {
+    timingDetailsButton_->hide();
+    solutionProgressLabel_->clear();
     resultSummaryLabel_->setText(QStringLiteral("正在生成答题结果…"));
     pages_->setCurrentWidget(solutionPage_);
     if (onApplyUiSize_) onApplyUiSize_();
@@ -362,10 +376,69 @@ void SolutionPageController::showSolution(int index) {
         answerStatusLabel_->setVisible(false);
         solutionExplanationLabel_->setVisible(false);
     }
-    solutionProgressLabel_->setText(QStringLiteral("第 %1 / %2 题")
-        .arg(currentSolutionIndex_ + 1).arg(session_->solutions.size()));
+    QString progress = QStringLiteral("第 %1 / %2 题")
+        .arg(currentSolutionIndex_ + 1).arg(session_->solutions.size());
+    const auto& timing = session_->timing;
+    timingDetailsButton_->setVisible(!timing.modules.isEmpty());
+    if (currentSolutionIndex_ < timing.modules.size()) {
+        const auto module = timing.modules.at(currentSolutionIndex_);
+        progress += QStringLiteral(" · 本题 %1\n模块 %2 · 总计 %3")
+            .arg(AttemptTiming::format(timing.questionMs.at(currentSolutionIndex_)),
+                 AttemptTiming::format(timing.moduleMs.value(module)),
+                 AttemptTiming::format(timing.totalMs));
+    }
+    solutionProgressLabel_->setText(progress);
     previousSolutionButton_->setEnabled(currentSolutionIndex_ > 0);
     nextSolutionButton_->setEnabled(currentSolutionIndex_ + 1 < session_->solutions.size());
+}
+
+void SolutionPageController::showTimingDetails() {
+    const auto& timing = session_->timing;
+    QDialog dialog(solutionPage_);
+    dialog.setWindowTitle(QStringLiteral("答题用时"));
+    dialog.setStyleSheet(QStringLiteral("QDialog QLabel { color: palette(window-text); }"));
+    dialog.resize(440, 360);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(QStringLiteral("总用时 %1 · 共 %2 题")
+        .arg(AttemptTiming::format(timing.totalMs)).arg(timing.modules.size())));
+    auto* tabs = new QTabWidget;
+    layout->addWidget(tabs);
+    auto addTable = [tabs](const QString& title, const QStringList& headers, int rows) {
+        auto* table = new QTableWidget(rows, headers.size());
+        table->setHorizontalHeaderLabels(headers);
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        table->verticalHeader()->hide();
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setAlternatingRowColors(true);
+        tabs->addTab(table, title);
+        return table;
+    };
+    QStringList names = timing.modules;
+    names.removeDuplicates();
+    auto* summary = addTable(QStringLiteral("按模块"),
+        {QStringLiteral("模块"), QStringLiteral("题数"), QStringLiteral("用时"), QStringLiteral("平均每题")}, names.size());
+    auto* questions = addTable(QStringLiteral("按题目"),
+        {QStringLiteral("模块"), QStringLiteral("题号"), QStringLiteral("用时")}, timing.modules.size());
+    QHash<QString, int> counts;
+    for (int i = 0; i < timing.modules.size(); ++i) {
+        const QString& name = timing.modules.at(i);
+        ++counts[name];
+        questions->setItem(i, 0, new QTableWidgetItem(name));
+        questions->setItem(i, 1, new QTableWidgetItem(QString::number(i + 1)));
+        questions->setItem(i, 2, new QTableWidgetItem(AttemptTiming::format(timing.questionMs.at(i))));
+    }
+    for (int row = 0; row < names.size(); ++row) {
+        const QString& name = names.at(row);
+        const qint64 ms = timing.moduleMs.value(name);
+        summary->setItem(row, 0, new QTableWidgetItem(name));
+        summary->setItem(row, 1, new QTableWidgetItem(QString::number(counts.value(name))));
+        summary->setItem(row, 2, new QTableWidgetItem(AttemptTiming::format(ms)));
+        summary->setItem(row, 3, new QTableWidgetItem(AttemptTiming::format(ms / counts.value(name))));
+    }
+    questions->selectRow(currentSolutionIndex_);
+    dialog.exec();
 }
 
 void SolutionPageController::exportAttemptResults() {

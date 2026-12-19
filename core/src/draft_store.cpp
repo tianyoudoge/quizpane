@@ -52,7 +52,16 @@ bool DraftStore::save(const DraftSnapshot& snapshot, QString* error) const {
         return fail(error, QStringLiteral("无法创建草稿目录"));
     QJsonArray answers;
     for (int answer : snapshot.answers) answers.append(answer);
-    const QJsonObject value{{"version", 2}, {"providerId", snapshot.providerId},
+    QJsonArray times, selections;
+    for (qint64 ms : snapshot.questionMs) times.append(ms);
+    for (const auto& choices : snapshot.selections) {
+        QJsonArray row;
+        for (int choice : choices) row.append(choice);
+        selections.append(row);
+    }
+    const QJsonObject value{{"version", 2}, {"questionMs", times},
+        {"modules", QJsonArray::fromStringList(snapshot.modules)}, {"selections", selections},
+        {"providerId", snapshot.providerId},
         {"attemptId", snapshot.attemptId}, {"title", snapshot.title},
         {"questions", snapshot.questions}, {"materials", snapshot.materials},
         {"answers", answers}, {"currentQuestionIndex", snapshot.currentQuestionIndex},
@@ -103,6 +112,18 @@ bool readDraftFile(const QString& path, const QString& providerId,
         result.updatedAt = QFileInfo(path).lastModified().toUTC();
     for (const auto& answer : value.value("answers").toArray())
         result.answers.append(answer.toInt(-1));
+    for (const auto& ms : value.value("questionMs").toArray()) {
+        const double duration = ms.toDouble();
+        result.questionMs.append(duration >= 0 && duration < 1e12 ? static_cast<qint64>(duration) : 0);
+    }
+    for (const auto& name : value.value("modules").toArray())
+        result.modules.append(name.toString());
+    for (const auto& row : value.value("selections").toArray()) {
+        QSet<int> choices;
+        for (const auto& choice : row.toArray())
+            if (choice.toInt(-1) >= 0) choices.insert(choice.toInt());
+        result.selections.append(choices);
+    }
     if (result.attemptId.isEmpty() || result.questions.isEmpty())
         return fail(error, QStringLiteral("草稿内容不完整"));
     *snapshot = result;

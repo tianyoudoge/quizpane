@@ -65,6 +65,8 @@ private:
 
     // ---- 控件引用：实际所有权在 Qt parent/child 对象树中 ----
     QLabel* resultSummaryLabel_ = nullptr;
+    QPushButton* timingDetailsButton_ = nullptr;
+    void showTimingDetails();
     QLabel* solutionProgressLabel_ = nullptr;
     QLabel* solutionQuestionLabel_ = nullptr;
     QLabel* solutionAnswerLabel_ = nullptr;

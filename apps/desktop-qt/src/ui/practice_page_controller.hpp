@@ -3,6 +3,8 @@
 #include "attempt_session.hpp"
 #include "ui_size.hpp"
 
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -25,9 +27,9 @@ class QuestionNavigator;
 }
 
 // 做题页（第三个顶层页面）的控件、状态和交互逻辑。
-// 非 QObject 类，由 MainWindow 作为值成员持有；不持有 MainWindow*，
+// 由 MainWindow 作为值成员持有；不持有 MainWindow*，
 // 跨页面共享状态（当前作答会话）通过 AttemptSession& 引用访问。
-class PracticePageController {
+class PracticePageController : public QObject {
 public:
     PracticePageController() = default;
 
@@ -53,7 +55,7 @@ public:
     void chooseAnswer(int choice, bool checked = true);
     void toggleQuestionNavigator();
     void refreshQuestionNavigator();
-    QJsonArray answerPayload() const;
+    QJsonArray answerPayload();
     void submitAttempt();
     void confirmSubmitAttempt();
     void hideSubmitConfirmation();
@@ -73,13 +75,29 @@ public:
     // MainWindow::resizeEvent 只需转发事件本身。
     void handleResize();
     void resetForNewQuestions();
-    void setSubmitEnabled(bool enabled);
+    void finishAttempt();
+    void resumeAfterSubmitError();
     QWidget* controlBar() const;
     ui::QuestionNavigator* navigator() const { return questionNavigator_; }
     QFrame* submitConfirmationBubble() const { return submitConfirmationBubble_; }
     bool isCurrentPage() const;
 
 private:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void updateTiming();
+    void pauseTiming();
+    void resumeTiming();
+    void editModules();
+    void refreshTimeLabel();
+    QElapsedTimer clock_;
+    qint64 lastTickMs_ = 0;
+    QTimer displayTimer_;
+    QTimer autoAdvance_;
+    bool answering_ = false;
+    bool editingModules_ = false;
+    QWidget* progressBar_ = nullptr;
+    QLabel* timingLabel_ = nullptr;
+    QPushButton* moduleButton_ = nullptr;
     QWidget* practicePage_ = nullptr;
     QStackedWidget* pages_ = nullptr;
     QWidget* catalogPage_ = nullptr;

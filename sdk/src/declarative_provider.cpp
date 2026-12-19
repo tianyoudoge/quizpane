@@ -122,6 +122,31 @@ bool DeclarativeProvider::load(const QString& bankPath, QString* errorOutput) {
     return true;
 }
 
+bool DeclarativeProvider::restoreLocalAttempt(const QJsonArray& questions, bool& hasAnswerKey, QString* error) {
+    // Rebuild the exact selection and order without re-running random sampling or
+    // the mastery filter. Only the installed bank supplies solutions and answers.
+    QHash<QString, QJsonObject> byId;
+    for (const auto& value : questions_) {
+        const auto source = value.toObject();
+        byId.insert(source.value("id").toString(), source);
+    }
+    QJsonArray selected;
+    for (const auto& value : questions) {
+        const auto source = byId.take(value.toObject().value("id").toString());
+        if (source.isEmpty()) {
+            if (error) *error = QStringLiteral("草稿中的题目与当前题库不匹配，已保留草稿。");
+            return false;
+        }
+        selected.append(source);
+    }
+    hasAnswerKey = hasAnswerKey_;
+    activeQuestions_ = selected;
+    answers_.clear();
+    solutionsCache_ = {};
+    solutionsCacheValid_ = false;
+    return true;
+}
+
 void DeclarativeProvider::unload() {
     providerId_.clear(); providerName_.clear(); providerVersion_.clear(); bankTitle_.clear();
     activeCatalogTitle_.clear();

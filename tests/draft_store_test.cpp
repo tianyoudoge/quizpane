@@ -38,9 +38,19 @@ int main(int argc, char** argv) {
     if (restoredMaterial.value("id").toString() != QStringLiteral("material-001") ||
         restoredMaterial.value("contentHtml").toString() != QStringLiteral("<p>材料正文</p>")) return 7;
     quizpane::DraftSnapshot second = source;
+    second.questionMs = {75213, 122};
+    second.modules = QStringList{QStringLiteral("判断推理"), QStringLiteral("资料分析")};
+    second.selections = {{0, 2}, {}};
     second.attemptId = QStringLiteral("attempt-43");
     second.title = QStringLiteral("另一套练习");
     if (!store.save(second, &error) || store.list(source.providerId, &error).size() != 2) return 8;
+    bool foundTimed = false;
+    for (const auto& draft : store.list(source.providerId, &error)) {
+        if (draft.attemptId != second.attemptId) continue;
+        foundTimed = draft.questionMs == second.questionMs && draft.modules == second.modules &&
+                     draft.selections == second.selections;
+    }
+    if (!foundTimed) return 12;
     if (!store.clearAttempt(source.providerId, second.attemptId, &error) ||
         store.list(source.providerId, &error).size() != 1) return 9;
     if (!store.clear(source.providerId, &error)) return 10;

@@ -44,6 +44,11 @@ int main(int argc, char** argv) {
     const auto questions = call(loader, "questions", "attempt.questions")
                                .value("result").toObject().value("questions").toArray();
     if (questions.size() != 1 || questions.first().toObject().value("options").toArray().size() != 4) return 5;
+    // Reopening the bank loses the in-memory question selection, even for a timed draft.
+    if (!loader.load(QString::fromUtf8(DECLARATIVE_BANK_PATH), &error)) return 30;
+    bool restoredKey = false;
+    if (loader.restoreLocalAttempt({QJsonObject{{"id", "missing"}}}, restoredKey, &error)) return 31;
+    if (!loader.restoreLocalAttempt(questions, restoredKey, &error) || !restoredKey) return 32;
     const QJsonArray answers{QJsonObject{{"questionIndex", 0},
         {"answer", QJsonObject{{"choice", "2"}}}}};
     if (call(loader, "save", "attempt.saveAnswers", {{"answers", answers}}).contains("error")) return 6;
@@ -112,6 +117,7 @@ int main(int argc, char** argv) {
     if (answerlessAttempt.value("hasAnswerKey").toBool(true)) return 12;
     const auto answerlessQuestions = call(answerlessLoader, "no-answer-questions", "attempt.questions",
         {{"attemptId", answerlessAttempt.value("attemptId")}}).value("result").toObject().value("questions").toArray();
+    if (!answerlessLoader.restoreLocalAttempt(answerlessQuestions, restoredKey, &error) || restoredKey) return 33;
     if (answerlessQuestions.size() != 2 || answerlessQuestions.first().toObject().contains("correctChoice") ||
         !answerlessQuestions.first().toObject().value("aiSolutionHtml").toString()
             .contains(QStringLiteral("x<sup>2</sup>")) ||

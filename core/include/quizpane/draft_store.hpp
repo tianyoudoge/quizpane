@@ -3,6 +3,8 @@
 #include <QJsonArray>
 #include <QDateTime>
 #include <QString>
+#include <QStringList>
+#include <QSet>
 #include <QVector>
 
 namespace quizpane {
@@ -20,6 +22,9 @@ struct DraftSnapshot {
     QVector<int> answers;
     int currentQuestionIndex = 0;
     QDateTime updatedAt;
+    QVector<qint64> questionMs;
+    QStringList modules;
+    QVector<QSet<int>> selections; // Full choices alongside the legacy single-answer array.
 };
 
 class DraftStore final {

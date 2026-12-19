@@ -131,6 +131,11 @@ bool ProviderLoader::isLoaded() const { return handle_ != nullptr || declarative
 
 QJsonObject ProviderLoader::descriptor() const { return descriptor_; }
 
+bool ProviderLoader::restoreLocalAttempt(const QJsonArray& questions, bool& hasAnswerKey, QString* error) {
+    // External providers already own their attempts and receive the original attemptId.
+    return !declarative_.isLoaded() || declarative_.restoreLocalAttempt(questions, hasAnswerKey, error);
+}
+
 bool ProviderLoader::request(const QJsonObject& request, QString* error) {
     const QString requestId = request.value(QStringLiteral("id")).toString();
     const QString method = request.value(QStringLiteral("method")).toString();

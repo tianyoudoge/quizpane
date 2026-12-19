@@ -23,6 +23,7 @@ public:
 
     bool load(const QString& libraryPath, QString* error = nullptr);
     void unload();
+    bool restoreLocalAttempt(const QJsonArray& questions, bool& hasAnswerKey, QString* error = nullptr);
     [[nodiscard]] bool isLoaded() const;
     [[nodiscard]] QJsonObject descriptor() const;
     [[nodiscard]] QString loadedPath() const { return loadedPath_; }

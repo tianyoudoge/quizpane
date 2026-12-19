@@ -7,6 +7,10 @@
 #include "../apps/desktop-qt/src/app_settings.hpp"
 
 #include <QApplication>
+#include <QComboBox>
+#include <QDialog>
+#include <QSpinBox>
+#include <QThread>
 #include <QVariant>
 #include "../apps/desktop-qt/src/ui/line_icons.hpp"
 #include <QLabel>
@@ -160,6 +164,121 @@ bool checkPage(bool withCourseBar, bool withResizeHandle = true, bool multiple =
     return true;
 }
 
+bool checkTiming() {
+    using namespace quizpane;
+    const QJsonArray questions{
+        QJsonObject{{"id","a"}, {"sourceSectionTitle","Math"}, {"type","multiple_choice"}},
+        QJsonObject{{"id","b"}, {"sourceSectionTitle","Logic"}},
+        QJsonObject{{"id","c"}, {"sourceSectionTitle","Math"}},
+        QJsonObject{{"id","d"}}};
+    AttemptTiming timing;
+    timing.reset(questions, "General", {900, 8000, 400, 0});
+    timing.add(0, 300);
+    if (timing.totalMs != 9600 || timing.moduleMs.value("Math") != 1600 ||
+        timing.modules.last() != "General" || AttemptTiming::format(3601000) != "1:00:01") return false;
+    timing.assignModule(1, 2, "New");
+    if (timing.moduleMs.value("New") != 8400 || timing.moduleMs.value("Math") != 1200 ||
+        timing.totalMs != 9600) return false;
+
+    QTemporaryDir root;
+    if (!root.isValid()) return false;
+    qputenv("QUIZPANE_DRAFTS_ROOT", root.path().toUtf8());
+    QWidget window;
+    auto* layout = new QVBoxLayout(&window);
+    auto* header = new QWidget;
+    auto* pages = new QStackedWidget;
+    layout->addWidget(header);
+    layout->addWidget(pages);
+    auto* catalog = new QWidget;
+    auto* page = new QWidget;
+    pages->addWidget(catalog);
+    pages->addWidget(page);
+    ProviderLoader provider;
+    DraftStore drafts;
+    AttemptSession session;
+    UiSize size = UiSize::Small;
+    QString providerId = "timing-tests";
+    bool checked = false;
+    PracticePageController controller;
+    controller.init(page, pages, catalog, header, &window, nullptr, provider, drafts,
+                    session, size, providerId, checked);
+    controller.buildInto();
+    session.questions = questions;
+    session.attemptId = "attempt";
+    window.show();
+    controller.resetForNewQuestions();
+    QApplication::processEvents();
+    session.timing.add(0, 2000);
+    session.answers[0] = {0, 2};
+    controller.showQuestion(1);
+    const auto first = session.timing.questionMs[0];
+    bool timeVisible = false;
+    for (auto* label : page->findChildren<QLabel*>())
+        if (label->accessibleName() == QStringLiteral("答题用时"))
+            timeVisible = label->isVisible() && label->text().contains("Logic");
+    if (!timeVisible) return false;
+    if (controller.answerPayload().first().toObject().value("time").toInt() != first / 1000) return false;
+    QThread::msleep(20);
+    window.hide();
+    const auto second = session.timing.questionMs[1];
+    if (second <= 0) return false;
+    auto staysPaused = [&]() {
+        const auto before = session.timing.totalMs;
+        QThread::msleep(20);
+        controller.answerPayload();
+        return before == session.timing.totalMs;
+    };
+    if (!staysPaused()) return false;
+    window.show();
+    QApplication::processEvents();
+    QThread::msleep(20);
+    window.showMinimized();
+    QApplication::processEvents();
+    if (!staysPaused()) return false;
+    window.showNormal();
+    QApplication::processEvents();
+    controller.showQuestion(0);
+    if (session.timing.questionMs[1] <= second) return false;
+    QThread::msleep(20);
+    pages->setCurrentWidget(catalog);
+    if (!staysPaused() || session.timing.questionMs[0] <= first) return false;
+    pages->setCurrentWidget(page);
+    controller.submitAttempt();
+    if (!staysPaused()) return false;
+    controller.hideSubmitConfirmation();
+    QPushButton* edit = nullptr;
+    for (auto* button : page->findChildren<QPushButton*>())
+        if (button->text() == QStringLiteral("划分模块")) edit = button;
+    if (!edit) return false;
+    QTimer::singleShot(0, [] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QComboBox*>()->setEditText("Combined");
+        dialog->findChildren<QSpinBox*>().last()->setValue(2);
+        dialog->accept();
+    });
+    edit->click();
+    if (session.timing.modules.value(1) != "Combined" ||
+        session.timing.moduleMs.value("Combined") != session.timing.totalMs) return false;
+    pages->setCurrentWidget(catalog);
+    const auto saved = session.timing.totalMs;
+    controller.finishAttempt();
+    session = {};
+    QTimer::singleShot(0, [] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        for (auto* button : dialog->findChildren<QPushButton*>())
+            if (button->text() == QStringLiteral("继续练习")) { button->click(); return; }
+        dialog->reject();
+    });
+    if (!controller.maybeRestoreDraft() || session.timing.totalMs != saved ||
+        session.timing.modules.value(1) != "Combined" || session.answers.value(0) != QSet<int>{0, 2}) return false;
+    controller.finishAttempt();
+    if (!staysPaused()) return false;
+    controller.resetForNewQuestions();
+    return session.timing.totalMs == 0 && session.timing.modules.value(0) == "Math";
+}
+
 bool checkResizeFallback() {
     QWidget window;
     window.setMinimumSize(320, 240);
@@ -294,6 +413,7 @@ int main(int argc, char** argv) {
     if (quizpane::AppSettings::readingFontSize() != 24) return 7;
     quizpane::AppSettings::setReadingFontSize(0);
     if (quizpane::AppSettings::readingFontSize() != 0) return 8;
+    if (!checkTiming()) return 22;
     if (!checkResizeFallback()) return 9;
     if (!checkReadingSizePopup()) return 13;
     if (!checkSelectedOptionColor()) return 16;

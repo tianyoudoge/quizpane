@@ -1,5 +1,7 @@
 #pragma once
 
+#include "attempt_timing.hpp"
+
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -13,6 +15,7 @@ namespace quizpane {
 // （SolutionPageController）共用的状态。物理上属于 MainWindow，通过引用
 // 传给两个控制器，避免各自拷贝一份导致 materialsById_/answers_ 等状态失步。
 struct AttemptSession {
+    AttemptTiming timing;
     QString attemptId;
     QString attemptTitle;
     bool attemptHasAnswerKey = true;

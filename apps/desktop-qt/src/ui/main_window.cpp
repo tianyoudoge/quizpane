@@ -944,6 +944,11 @@ void MainWindow::handleProviderError(const ProviderResponseEnvelope& envelope) {
         detailLabel_->setText(QStringLiteral("请重新使用对应题库 App 扫码连接账号。"));
         setActionMode(ActionMode::ConnectAccount, QStringLiteral("重新连接"));
         return;
+    case ProviderRoute::FinalSave:
+    case ProviderRoute::Submit:
+        practiceController_.resumeAfterSubmitError();
+        QMessageBox::warning(this, QStringLiteral("交卷失败"), message);
+        return;
     case ProviderRoute::SaveAnswer:
         return;
     default:
@@ -1151,6 +1156,9 @@ bool MainWindow::loadProvider(const QString& path) {
     qrContent_.clear();
     qrLabel_->clear();
     qrLabel_->setVisible(false);
+    practiceController_.saveDraft();
+    practiceController_.finishAttempt();
+    session_.timing = {};
     session_.attemptId.clear();
     session_.questions = {};
     session_.solutions = {};
