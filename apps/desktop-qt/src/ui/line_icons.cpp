@@ -52,6 +52,22 @@ void LineIconEngine::paint(QPainter* target, const QRect& rect, QIcon::Mode mode
         path.moveTo(9, 5); path.lineTo(16, 12); path.lineTo(9, 19); path.closeSubpath();
         painter.drawPath(path);
         break;
+    case LineIcon::Highlighter:
+        path.moveTo(5, 14); path.lineTo(15, 4); path.lineTo(20, 9);
+        path.lineTo(10, 19); path.closeSubpath();
+        painter.drawPath(path);
+        painter.drawLine(8, 11, 13, 16);
+        painter.drawLine(6, 16, 3, 19);
+        painter.drawLine(3, 21, 20, 21);
+        break;
+    case LineIcon::ScratchPad:
+        painter.drawRoundedRect(QRectF(4, 4, 16, 17), 2, 2);
+        painter.drawLine(9, 2, 9, 6);
+        painter.drawLine(15, 2, 15, 6);
+        path.moveTo(7, 16); path.cubicTo(15, 1, 7, 22, 14, 14);
+        path.lineTo(17, 14);
+        painter.drawPath(path);
+        break;
     case LineIcon::Submit:
         painter.drawRoundedRect(QRectF(3.5, 3.5, 10, 16), 1.5, 1.5);
         painter.drawLine(QPointF(6, 8), QPointF(11, 8));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
@@ -22,6 +23,7 @@ struct DraftSnapshot {
     QVector<int> answers;
     int currentQuestionIndex = 0;
     QDateTime updatedAt;
+    QJsonObject annotations; // Sparse per-attempt question indexes, kept local.
     QVector<qint64> questionMs;
     QStringList modules;
     QVector<QSet<int>> selections; // Full choices alongside the legacy single-answer array.

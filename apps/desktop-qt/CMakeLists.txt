@@ -19,6 +19,8 @@ quizpane_add_executable(quizpane
     src/ui/catalog_page_controller.cpp
     src/ui/catalog_page_controller.hpp
     src/ui/practice_page_controller.cpp
+    src/ui/practice_tools.cpp
+    src/ui/practice_tools.hpp
     src/ui/practice_page_controller.hpp
     src/ui/wrapped_option_button.hpp
     src/ui/window_resize_handle.hpp

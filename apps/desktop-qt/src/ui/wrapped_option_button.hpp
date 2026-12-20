@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QFrame>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QStyleOptionButton>
 #include <QStylePainter>
@@ -8,6 +10,26 @@
 #include <QLabel>
 
 namespace quizpane::ui {
+
+// Images are transparent to pointer events. Route clicks on the remaining
+// card surface through the button to preserve exclusive and multiple selection.
+class OptionCard final : public QFrame {
+public:
+    explicit OptionCard(QAbstractButton* button) : button_(button) {}
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        pressed_ = event->button() == Qt::LeftButton;
+        if (!pressed_) QFrame::mousePressEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (pressed_ && event->button() == Qt::LeftButton && rect().contains(event->pos()))
+            button_->click();
+        pressed_ = false;
+    }
+private:
+    QAbstractButton* button_;
+    bool pressed_ = false;
+};
 
 class ResponsiveOptionImage final : public QLabel {
 public:
@@ -28,6 +50,14 @@ public:
     QSize sizeHint() const override { return {preferredWidth(), heightForWidth(preferredWidth())}; }
     QSize minimumSizeHint() const override { return {0, 0}; }
 protected:
+    void paintEvent(QPaintEvent* event) override {
+        QLabel::paintEvent(event);
+        if (!property("excluded").toBool()) return;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(QColor("#e5533f"), 2));
+        painter.drawLine(1, height() - 1, qMin(width(), preferredWidth()) - 1, 1);
+    }
     void resizeEvent(QResizeEvent* event) override {
         QLabel::resizeEvent(event);
         setPixmap(original_.scaledToWidth(qMax(1, qMin(width(), preferredWidth())),
@@ -105,6 +135,11 @@ private:
                 // are plain content and must retain literal ampersands.
                 label.text.replace(QStringLiteral("&"), QStringLiteral("&&"));
                 painter->drawControl(QStyle::CE_PushButtonLabel, label);
+                if (property("excluded").toBool()) {
+                    painter->setPen(QPen(QColor("#e5533f"), 1.5));
+                    painter->drawLine(QPointF(0, label.rect.center().y()),
+                                      QPointF(line.naturalTextWidth(), label.rect.center().y()));
+                }
             }
         }
         return qMax(height, qreal(fontMetrics().height()));

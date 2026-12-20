@@ -2071,10 +2071,9 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
         }
         // 数字键 1-9 / 小键盘 1-9：直接选对应序号的选项。
         const int digit = key - Qt::Key_1;
-        if (digit >= 0 && digit < 9 && digit < practiceController_.questionCount() &&
-            practiceController_.currentQuestionIndex() >= 0) {
+        if (digit >= 0 && digit < 9) {
             if (digit < practiceController_.currentOptionCount()) {
-                practiceController_.chooseAnswer(digit); return;
+                practiceController_.activateOption(digit); return;
             }
         }
         if (key == Qt::Key_Enter || key == Qt::Key_Return) { practiceController_.submitAttempt(); return; }

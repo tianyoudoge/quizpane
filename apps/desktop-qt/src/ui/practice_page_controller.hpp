@@ -24,6 +24,8 @@ class DraftStore;
 namespace ui {
 class MaterialCard;
 class QuestionNavigator;
+class QuestionLabel;
+class ScratchPad;
 }
 
 // 做题页（第三个顶层页面）的控件、状态和交互逻辑。
@@ -53,6 +55,7 @@ public:
     void updateMaterialsCache(const QJsonArray& materials);
     void showQuestion(int index);
     void chooseAnswer(int choice, bool checked = true);
+    void activateOption(int choice);
     void toggleQuestionNavigator();
     void refreshQuestionNavigator();
     QJsonArray answerPayload();
@@ -114,7 +117,16 @@ private:
     // ---- 控件引用：实际所有权在 Qt parent/child 对象树中 ----
     QLabel* practiceTitleLabel_ = nullptr;
     QLabel* practiceProgressLabel_ = nullptr;
-    QLabel* questionLabel_ = nullptr;
+    ui::QuestionLabel* questionLabel_ = nullptr;
+    ui::ScratchPad* scratchPad_ = nullptr;
+    QPushButton* paperButton_ = nullptr;
+    QPushButton* markButton_ = nullptr;
+    QJsonObject annotations_;
+    QTimer annotationSave_;
+    QJsonArray annotation(const QString& key) const;
+    void setAnnotation(const QString& key, const QJsonArray& values);
+    void setExcluded(int choice, bool excluded);
+    void syncScratchPad();
     QScrollArea* questionScroll_ = nullptr;
     QWidget* questionContent_ = nullptr;
     QVBoxLayout* questionContentLayout_ = nullptr;

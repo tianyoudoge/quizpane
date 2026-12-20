@@ -1,4 +1,5 @@
 #include "practice_page_controller.hpp"
+#include "practice_tools.hpp"
 #include "wrapped_option_button.hpp"
 
 #include "../app_settings.hpp"
@@ -12,7 +13,9 @@
 #include "quizpane/provider_loader.hpp"
 #include "quizpane/provider_response_router.hpp"
 
+#include <QApplication>
 #include <QButtonGroup>
+#include <QShortcut>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -22,6 +25,8 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
+#include <QToolTip>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -112,7 +117,13 @@ void PracticePageController::buildInto() {
     questionContentLayout_ = new QVBoxLayout(questionContent_);
     questionContentLayout_->setContentsMargins(0, 4, 4, 4);
     practiceMaterialCard_ = new ui::MaterialCard;
-    questionLabel_ = new QLabel;
+    questionLabel_ = new ui::QuestionLabel;
+    questionLabel_->setMarking(false);
+    annotationSave_.setSingleShot(true);
+    annotationSave_.setInterval(350);
+    QObject::connect(&annotationSave_, &QTimer::timeout, this, &PracticePageController::saveDraft);
+    QObject::connect(questionLabel_, &ui::QuestionLabel::marksChanged, this,
+        [this](const QJsonArray& marks) { setAnnotation(QStringLiteral("marks"), marks); });
     questionLabel_->setObjectName(QStringLiteral("questionText"));
     questionLabel_->setWordWrap(true);
     questionLabel_->setTextFormat(Qt::RichText);
@@ -150,6 +161,36 @@ void PracticePageController::buildInto() {
     questionNav->addWidget(previousQuestionButton_);
     questionNav->addWidget(nextQuestionButton_);
     questionNav->addWidget(questionListButton_);
+    questionNav->setSpacing(6);
+    questionNav->addStretch();
+    auto tool = [questionNav](LineIcon icon, const QString& name, const QString& hint) {
+        auto* button = new QPushButton;
+        button->setObjectName(QStringLiteral("navIconButton"));
+        button->setAccessibleName(name);
+        button->setToolTip(hint);
+        button->setIcon(makeLineIcon(icon));
+        button->setCheckable(true);
+        button->setEnabled(false);
+        button->setStyleSheet(QStringLiteral(
+            "QPushButton#navIconButton:checked { background:rgba(83,151,210,65); border-radius:6px; }"));
+        questionNav->addWidget(button);
+        return button;
+    };
+    markButton_ = tool(LineIcon::Highlighter, QStringLiteral("题干划线"),
+        QStringLiteral("开启后拖选题干划线，再选一次取消"));
+    paperButton_ = tool(LineIcon::ScratchPad, QStringLiteral("草稿纸"), QStringLiteral("显示或收起草稿纸 (F2)"));
+    auto* paperShortcut = new QShortcut(QKeySequence(Qt::Key_F2), practicePage_);
+    paperShortcut->setContext(Qt::ApplicationShortcut);
+    paperShortcut->setAutoRepeat(false);
+    QObject::connect(paperShortcut, &QShortcut::activated, this, [this] {
+        auto* active = QApplication::activeWindow();
+        if (active == practicePage_->window() || (scratchPad_ && active == scratchPad_))
+            paperButton_->click();
+    });
+    QObject::connect(markButton_, &QPushButton::toggled, questionLabel_, &ui::QuestionLabel::setMarking);
+    QObject::connect(markButton_, &QPushButton::clicked, &autoAdvance_, &QTimer::stop);
+    QObject::connect(paperButton_, &QPushButton::clicked, &autoAdvance_, &QTimer::stop);
+    QObject::connect(paperButton_, &QPushButton::toggled, this, &PracticePageController::syncScratchPad);
     questionNav->addStretch();
     questionNav->addWidget(submitButton_);
     QObject::connect(previousQuestionButton_, &QPushButton::clicked, practicePage_,
@@ -300,8 +341,11 @@ void PracticePageController::showQuestion(int index) {
                                             material.value("contentHtml").toString(),
                                             material.value("imageUrls").toArray());
     }
-    questionLabel_->setText(QStringLiteral("<div>%1</div>")
-        .arg(formatQuestionHtml(question.value("contentHtml").toString())));
+    markButton_->setEnabled(true);
+    paperButton_->setEnabled(true);
+    questionLabel_->setQuestion(QStringLiteral("<div>%1</div>")
+        .arg(formatQuestionHtml(question.value("contentHtml").toString())), annotation("marks"));
+    if (scratchPad_) scratchPad_->setQuestion(currentQuestionIndex_, annotation("ink"));
     clearLayout(optionsLayout_);
     const QJsonArray options = question.value("options").toArray();
     const bool multiple = question.value("type").toString() == QStringLiteral("multiple_choice");
@@ -328,7 +372,7 @@ void PracticePageController::showQuestion(int index) {
                         QStringLiteral("multiple_choice")) chooseAnswer(static_cast<int>(optionIndex), checked);
                     else if (checked) chooseAnswer(static_cast<int>(optionIndex));
                 });
-        auto* optionCard = new QFrame;
+        auto* optionCard = new ui::OptionCard(button);
         optionCard->setObjectName(QStringLiteral("answerOptionCard"));
         optionCard->setProperty("checked", button->isChecked());
         auto* optionLayout = new QVBoxLayout(optionCard);
@@ -352,7 +396,23 @@ void PracticePageController::showQuestion(int index) {
             }
         }
         optionsLayout_->addWidget(optionCard);
+        const int choice = static_cast<int>(optionIndex);
+        button->setToolTip(QStringLiteral("右键排除或恢复，左键选择"));
+        auto toggle = [this, button, choice] {
+            if (!answering_) return;
+            autoAdvance_.stop();
+            if (button->isChecked()) {
+                QToolTip::showText(QCursor::pos(), QStringLiteral("已选答案不能排除，请先更改选择"), button);
+                return;
+            }
+            setExcluded(choice, !button->property("excluded").toBool());
+        };
+        for (QWidget* target : {static_cast<QWidget*>(button), static_cast<QWidget*>(optionCard)}) {
+            target->setContextMenuPolicy(Qt::CustomContextMenu);
+            QObject::connect(target, &QWidget::customContextMenuRequested, button, toggle);
+        }
     }
+    for (const auto& value : annotation("excluded")) setExcluded(value.toInt(-1), true);
     previousQuestionButton_->setEnabled(currentQuestionIndex_ > 0);
     nextQuestionButton_->setEnabled(currentQuestionIndex_ + 1 < session_->questions.size());
     questionScroll_->verticalScrollBar()->setValue(0);
@@ -366,9 +426,80 @@ void PracticePageController::showQuestion(int index) {
     resumeTiming();
 }
 
+QJsonArray PracticePageController::annotation(const QString& key) const {
+    return annotations_.value(QString::number(currentQuestionIndex_)).toObject().value(key).toArray();
+}
+
+void PracticePageController::setAnnotation(const QString& key, const QJsonArray& values) {
+    if (!answering_) return;
+    const QString index = QString::number(currentQuestionIndex_);
+    auto row = annotations_.value(index).toObject();
+    if (values.isEmpty()) row.remove(key);
+    else row.insert(key, values);
+    if (row.isEmpty()) annotations_.remove(index);
+    else annotations_.insert(index, row);
+    autoAdvance_.stop();
+    // Batch ink strokes. Switching questions, hiding and submitting also save synchronously.
+    annotationSave_.start();
+}
+
+void PracticePageController::syncScratchPad() {
+    if (!answering_ || !paperButton_->isChecked() || !practicePage_->isVisible() ||
+        practicePage_->window()->isMinimized()) {
+        if (scratchPad_) scratchPad_->hide();
+        return;
+    }
+    if (!scratchPad_) {
+        scratchPad_ = new ui::ScratchPad(practicePage_->window());
+        scratchPad_->setQuestion(currentQuestionIndex_, annotation("ink"));
+        QObject::connect(scratchPad_, &ui::ScratchPad::inkChanged, this,
+            [this](const QJsonArray& ink) { setAnnotation(QStringLiteral("ink"), ink); });
+        QObject::connect(scratchPad_, &ui::ScratchPad::dismissed, paperButton_,
+            [this] { paperButton_->setChecked(false); });
+    }
+    scratchPad_->openBeside(practicePage_);
+}
+
+void PracticePageController::activateOption(int choice) {
+    if (!answering_ || choice < 0 || choice >= optionsLayout_->count()) return;
+    auto* card = optionsLayout_->itemAt(choice)->widget();
+    if (auto* button = card->findChild<QPushButton*>(QStringLiteral("answerOption"))) button->click();
+}
+
+void PracticePageController::setExcluded(int choice, bool excluded) {
+    if (choice < 0 || choice >= optionsLayout_->count()) return;
+    auto* card = optionsLayout_->itemAt(choice)->widget();
+    auto* button = card->findChild<QPushButton*>(QStringLiteral("answerOption"));
+    if (!button || button->property("excluded").toBool() == excluded) return;
+    if (excluded && button->isChecked()) return;
+    button->setProperty("excluded", excluded);
+    button->setAccessibleDescription(excluded ? QStringLiteral("已排除，点击重新选择") : QString());
+    if (auto* image = card->findChild<QLabel*>(QStringLiteral("answerOptionImage"))) {
+        image->setProperty("excluded", excluded);
+        image->update();
+    }
+    if (excluded) {
+        auto* fade = new QGraphicsOpacityEffect(card);
+        fade->setOpacity(0.52);
+        card->setGraphicsEffect(fade);
+    } else {
+        card->setGraphicsEffect(nullptr);
+    }
+    button->update();
+    auto choices = annotation("excluded");
+    if (choices.contains(choice) == excluded) return;
+    if (excluded) choices.append(choice);
+    else {
+        for (int i = choices.size() - 1; i >= 0; --i)
+            if (choices.at(i).toInt(-1) == choice) choices.removeAt(i);
+    }
+    setAnnotation("excluded", choices);
+}
+
 void PracticePageController::chooseAnswer(int choice, bool checked) {
     if (!answering_ || currentQuestionIndex_ < 0 || currentQuestionIndex_ >= session_->answers.size()) return;
     hideSubmitConfirmation();
+    setExcluded(choice, false);
     updateTiming();
     const bool multiple = session_->questions.at(currentQuestionIndex_).toObject().value("type").toString() ==
         QStringLiteral("multiple_choice");
@@ -534,6 +665,8 @@ void PracticePageController::saveDraft() {
     updateTiming();
     snapshot.questionMs = session_->timing.questionMs;
     snapshot.modules = session_->timing.modules;
+    annotationSave_.stop();
+    snapshot.annotations = annotations_;
     snapshot.selections = session_->answers;
     // Keep the v2 single-choice projection readable by older clients.
     snapshot.answers.reserve(session_->answers.size());
@@ -564,6 +697,7 @@ bool PracticePageController::maybeRestoreDraft() {
             QMessageBox::warning(practicePage_, QStringLiteral("无法恢复练习"), error);
             return false;
         }
+        annotations_ = snapshot.annotations;
         session_->attemptId = snapshot.attemptId;
         session_->attemptTitle = snapshot.title;
         session_->questions = snapshot.questions;
@@ -640,6 +774,7 @@ void PracticePageController::handleResize() {
 
 void PracticePageController::resetForNewQuestions() {
     pauseTiming();
+    annotations_ = {};
     session_->timing.reset(session_->questions, session_->attemptTitle);
     answering_ = true;
     session_->answers.clear();
@@ -652,10 +787,13 @@ void PracticePageController::resetForNewQuestions() {
 bool PracticePageController::eventFilter(QObject* watched, QEvent* event) {
     if (watched == practicePage_ && event->type() == QEvent::Hide) {
         pauseTiming();
+        if (scratchPad_) scratchPad_->hide();
         if (answering_) saveDraft();
     } else if (watched == practicePage_ && event->type() == QEvent::Show) {
+        syncScratchPad();
         resumeTiming();
     } else if (event->type() == QEvent::WindowStateChange && watched == practicePage_->window()) {
+        syncScratchPad();
         if (practicePage_->window()->isMinimized()) pauseTiming();
         else resumeTiming();
     }
@@ -751,6 +889,11 @@ void PracticePageController::editModules() {
 void PracticePageController::finishAttempt() {
     pauseTiming();
     answering_ = false;
+    annotationSave_.stop();
+    paperButton_->setChecked(false);
+    paperButton_->setEnabled(false);
+    markButton_->setChecked(false);
+    markButton_->setEnabled(false);
     submitConfirmationBubble_->hide();
     moduleButton_->hide();
     timingLabel_->hide();

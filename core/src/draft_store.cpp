@@ -60,6 +60,7 @@ bool DraftStore::save(const DraftSnapshot& snapshot, QString* error) const {
         selections.append(row);
     }
     const QJsonObject value{{"version", 2}, {"questionMs", times},
+        {"annotations", snapshot.annotations},
         {"modules", QJsonArray::fromStringList(snapshot.modules)}, {"selections", selections},
         {"providerId", snapshot.providerId},
         {"attemptId", snapshot.attemptId}, {"title", snapshot.title},
@@ -103,6 +104,7 @@ bool readDraftFile(const QString& path, const QString& providerId,
     result.providerId = providerId;
     result.attemptId = value.value("attemptId").toString();
     result.title = value.value("title").toString();
+    result.annotations = value.value("annotations").toObject();
     result.questions = value.value("questions").toArray();
     result.materials = value.value("materials").toArray();
     result.currentQuestionIndex = value.value("currentQuestionIndex").toInt();

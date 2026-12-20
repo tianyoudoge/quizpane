@@ -104,6 +104,8 @@ add_executable(practice_page_controller_test
     ../apps/desktop-qt/src/ui/formula_formatter.cpp
     ../apps/desktop-qt/src/app_settings.cpp
     ../apps/desktop-qt/src/ui/practice_page_controller.cpp
+    ../apps/desktop-qt/src/ui/practice_tools.cpp
+    ../apps/desktop-qt/src/ui/practice_tools.hpp
     ../apps/desktop-qt/src/ui/material_card.cpp
     ../apps/desktop-qt/src/ui/line_icons.cpp
     ../apps/desktop-qt/src/ui/question_navigator.cpp

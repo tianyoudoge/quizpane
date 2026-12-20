@@ -16,6 +16,8 @@ enum class LineIcon {
     Close,
     Catalog,
     QuestionList,
+    Highlighter,
+    ScratchPad,
     Menu,
     ChevronUp,
     ChevronDown
